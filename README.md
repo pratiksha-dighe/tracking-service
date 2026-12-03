@@ -1,5 +1,7 @@
 # tracking-service
 
+[![CI](https://github.com/pratiksha-dighe/tracking-service/actions/workflows/ci.yml/badge.svg)](https://github.com/pratiksha-dighe/tracking-service/actions/workflows/ci.yml)
+
 Builds a tracking timeline for each shipment from two sources:
 1. **Events** from shipment-service (`shipment.created`, `shipment.status_changed`), POSTed to `/events/shipment` by its outbox relay.
 2. **Manual scans** posted to this service (e.g. a warehouse checkpoint).
