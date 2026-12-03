@@ -1,0 +1,216 @@
+openapi: 3.1.0
+info:
+  title: Tracking Service
+  version: 0.1.0
+  description: |
+    Tracking timeline for shipments. Built from shipment-service events plus manual scans.
+    Calls shipment-service GET /shipments/{id} for shipment details.
+servers:
+  - url: http://localhost:3002
+tags:
+  - name: tracking
+  - name: events
+  - name: health
+
+paths:
+  /tracking/{shipmentId}:
+    get:
+      tags: [tracking]
+      operationId: getTracking
+      summary: Get a shipment's tracking timeline
+      description: If shipment-service is unreachable, returns the timeline with shipment null and degraded true.
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/ShipmentId'
+      responses:
+        '200':
+          description: Timeline
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrackingResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /tracking/{shipmentId}/events:
+    post:
+      tags: [tracking]
+      operationId: createScan
+      summary: Record a manual scan
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+        - $ref: '#/components/parameters/ShipmentId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateScanRequest' }
+      responses:
+        '201':
+          description: Scan recorded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrackingEvent' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503':
+          description: shipment-service unreachable, so the shipment could not be verified
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /events/shipment:
+    post:
+      tags: [events]
+      operationId: receiveShipmentEvent
+      summary: Receive a shipment event (webhook called by shipment-service's outbox relay)
+      description: |
+        At-least-once delivery: redelivered events (same eventId) are acknowledged without being stored again.
+        2xx = done; 422 = the event breaks the contract (sender stops retrying); 401/5xx = sender retries.
+      security:
+        - webhookToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ShipmentEvent' }
+      responses:
+        '200':
+          description: Handled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result]
+                properties:
+                  result: { type: string, enum: [stored, duplicate, ignored] }
+        '401':
+          description: Missing or invalid webhook token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Event does not match the shipment event contract
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /health:
+    get:
+      tags: [health]
+      operationId: health
+      summary: Liveness
+      responses:
+        '200': { description: Process is up }
+  /ready:
+    get:
+      tags: [health]
+      operationId: ready
+      summary: Readiness (Postgres reachable)
+      responses:
+        '200': { description: Ready }
+        '503': { description: A dependency is failing }
+
+components:
+  securitySchemes:
+    webhookToken:
+      type: http
+      scheme: bearer
+      description: Shared secret (EVENTS_WEBHOOK_SECRET)
+
+  parameters:
+    CorrelationId:
+      name: x-correlation-id
+      in: header
+      required: false
+      schema: { type: string, maxLength: 128 }
+    ShipmentId:
+      name: shipmentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    BadRequest:
+      description: Validation failed or invalid JSON
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    CreateScanRequest:
+      type: object
+      additionalProperties: false
+      required: [location]
+      properties:
+        location: { type: string, minLength: 1, maxLength: 200 }
+        note: { type: string, minLength: 1, maxLength: 500 }
+        occurredAt: { type: string, format: date-time, description: Defaults to now }
+
+    TrackingEvent:
+      type: object
+      required: [id, shipmentId, kind, occurredAt]
+      properties:
+        id: { type: string, format: uuid }
+        shipmentId: { type: string, format: uuid }
+        kind: { type: string, enum: [STATUS_CHANGE, SCAN] }
+        status: { type: string, description: Set for STATUS_CHANGE }
+        location: { type: string }
+        note: { type: string }
+        occurredAt: { type: string, format: date-time }
+
+    ShipmentSummary:
+      type: object
+      required: [id, status, origin, destination]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        origin: { type: string }
+        destination: { type: string }
+
+    TrackingResponse:
+      type: object
+      required: [shipmentId, shipment, degraded, events]
+      properties:
+        shipmentId: { type: string, format: uuid }
+        shipment:
+          oneOf:
+            - $ref: '#/components/schemas/ShipmentSummary'
+            - type: 'null'
+        degraded: { type: boolean }
+        events:
+          type: array
+          items: { $ref: '#/components/schemas/TrackingEvent' }
+
+    ShipmentEvent:
+      type: object
+      required: [eventId, type, occurredAt, data]
+      properties:
+        eventId: { type: string }
+        type: { type: string, examples: [shipment.created, shipment.status_changed] }
+        occurredAt: { type: string, format: date-time }
+        correlationId: { type: string }
+        data:
+          type: object
+          required: [shipmentId]
+          properties:
+            shipmentId: { type: string, format: uuid }
+            to: { type: string, description: New status (shipment.status_changed) }
+            location: { type: string }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, correlationId]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: {}
+            correlationId: { type: string }
